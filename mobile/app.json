@@ -20,7 +20,8 @@
         {
           "backgroundColor": "#f5f7fb"
         }
-      ]
+      ],
+      "expo-secure-store"
     ]
   }
 }

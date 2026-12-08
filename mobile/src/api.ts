@@ -9,6 +9,58 @@ const api = axios.create({
   headers: { Accept: "application/json", "Content-Type": "application/json" },
 });
 
+export type AuthUser = {
+  id: number;
+  fullName: string;
+  email: string;
+  phone?: string;
+  role: "CLIENT" | "MECHANIC" | "ADMIN";
+};
+
+export type AuthResponse = {
+  accessToken: string;
+  tokenType: string;
+  expiresIn: number;
+  user: AuthUser;
+};
+
+export type VinDecodeResult = {
+  vin: string;
+  make: string | null;
+  model: string | null;
+  year: number | null;
+  engineCode: string | null;
+  note: string;
+};
+
+export function setAccessToken(token?: string | null): void {
+  if (token) {
+    api.defaults.headers.common.Authorization = `Bearer ${token}`;
+  } else {
+    delete api.defaults.headers.common.Authorization;
+  }
+}
+
+export async function registerClient(payload: {
+  fullName: string;
+  email: string;
+  password: string;
+  phone?: string;
+}): Promise<AuthResponse> {
+  return (await api.post("/auth/register", payload)).data as AuthResponse;
+}
+
+export async function login(payload: {
+  email: string;
+  password: string;
+}): Promise<AuthResponse> {
+  return (await api.post("/auth/login", payload)).data as AuthResponse;
+}
+
+export async function getCurrentUser(): Promise<AuthUser> {
+  return (await api.get("/auth/me")).data as AuthUser;
+}
+
 function collection<T>(data: unknown): T[] {
   if (Array.isArray(data)) return data as T[];
   if (data && typeof data === "object") {
@@ -21,15 +73,31 @@ function collection<T>(data: unknown): T[] {
 }
 
 export async function getVehicles<T>(): Promise<T[]> {
-  return collection<T>((await api.get("/vehicles")).data);
+  return collection<T>((await api.get("/vehicles/mine")).data);
 }
 
 export async function getAppointments<T>(): Promise<T[]> {
-  return collection<T>((await api.get("/appointments")).data);
+  return collection<T>((await api.get("/appointments/mine")).data);
 }
 
 export async function getInvoices<T>(): Promise<T[]> {
-  return collection<T>((await api.get("/invoices")).data);
+  return collection<T>((await api.get("/invoices/mine")).data);
+}
+
+export async function createVehicle<T>(vehicle: {
+  vin: string;
+  make: string;
+  model: string;
+  year: number;
+  engineCode?: string;
+  mileage: number;
+}): Promise<T> {
+  return (await api.post("/vehicles/mine", vehicle)).data as T;
+}
+
+export async function decodeVin(vin: string): Promise<VinDecodeResult> {
+  return (await api.post("/vehicles/decode-vin", { vin, consent: true }, { timeout: 10000 }))
+    .data as VinDecodeResult;
 }
 
 export async function createAppointment<T>(appointment: {

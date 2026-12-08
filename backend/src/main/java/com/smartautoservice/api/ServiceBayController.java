@@ -6,6 +6,7 @@ import com.smartautoservice.domain.repository.ServiceBayRepository;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -21,6 +22,7 @@ import java.util.List;
 
 @RestController
 @RequestMapping("/api/service-bays")
+@PreAuthorize("hasAnyRole('ADMIN', 'MECHANIC')")
 public class ServiceBayController {
 
     private final ServiceBayRepository bays;

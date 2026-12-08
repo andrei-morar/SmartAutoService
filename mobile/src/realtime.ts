@@ -10,29 +10,25 @@ function websocketUrl(): string {
 
 export function connectToAppointmentUpdates(
   onNotice: (notice: unknown) => void,
+  accessToken: string,
 ): () => void {
-  let client: Client;
-  try {
-    client = new Client({
-      brokerURL: websocketUrl(),
-      reconnectDelay: 5000,
-      heartbeatIncoming: 10000,
-      heartbeatOutgoing: 10000,
-      debug: () => undefined,
-      onConnect: () => {
-        client.subscribe("/topic/appointments", (message: IMessage) => {
-          try {
-            onNotice(JSON.parse(message.body));
-          } catch {
-            onNotice(message.body);
-          }
-        });
-      },
-    });
-  } catch {
-    return () => undefined;
-  }
-
+  const client = new Client({
+    brokerURL: websocketUrl(),
+    connectHeaders: { Authorization: `Bearer ${accessToken}` },
+    reconnectDelay: 5000,
+    heartbeatIncoming: 10000,
+    heartbeatOutgoing: 10000,
+    debug: () => undefined,
+    onConnect: () => {
+      client.subscribe("/user/queue/notifications", (message: IMessage) => {
+        try {
+          onNotice(JSON.parse(message.body));
+        } catch {
+          onNotice(message.body);
+        }
+      });
+    },
+  });
   client.activate();
   return () => {
     void client.deactivate();

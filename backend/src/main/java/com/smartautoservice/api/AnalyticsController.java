@@ -2,6 +2,7 @@ package com.smartautoservice.api;
 
 import com.smartautoservice.domain.repository.DtcCatalogRepository;
 import com.smartautoservice.domain.repository.InvoiceRepository;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -11,6 +12,7 @@ import java.util.List;
 
 @RestController
 @RequestMapping("/api/analytics")
+@PreAuthorize("hasRole('ADMIN')")
 public class AnalyticsController {
 
     private final DtcCatalogRepository dtcCatalog;

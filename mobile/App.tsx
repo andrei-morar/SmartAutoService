@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import * as SecureStore from "expo-secure-store";
 import {
   ActivityIndicator,
   Alert,
@@ -18,12 +19,18 @@ import {
 } from "react-native";
 import { StatusBar as ExpoStatusBar } from "expo-status-bar";
 import {
+  createVehicle,
   createAppointment,
+  decodeVin,
+  getCurrentUser,
   getAppointments,
   getErrorMessage,
   getInvoices,
   getVehicles,
+  setAccessToken,
 } from "./src/api";
+import type { AuthResponse, AuthUser } from "./src/api";
+import AuthScreen from "./src/AuthScreen";
 import { connectToAppointmentUpdates } from "./src/realtime";
 import { Appointment, Invoice, Vehicle } from "./src/types";
 
@@ -109,6 +116,8 @@ function EmptyState({ title, message }: { title: string; message: string }) {
 }
 
 export default function App() {
+  const [sessionReady, setSessionReady] = useState(false);
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
@@ -122,6 +131,20 @@ export default function App() {
   const [vehicleFilter, setVehicleFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [formOpen, setFormOpen] = useState(false);
+  const [vehicleFormOpen, setVehicleFormOpen] = useState(false);
+  const [vehicleSaving, setVehicleSaving] = useState(false);
+  const [vinConsent, setVinConsent] = useState(false);
+  const [vinDecoding, setVinDecoding] = useState(false);
+  const [vinDecodeError, setVinDecodeError] = useState("");
+  const [vinDecodeInfo, setVinDecodeInfo] = useState("");
+  const [vehicleDraft, setVehicleDraft] = useState({
+    vin: "",
+    make: "",
+    model: "",
+    year: String(new Date().getFullYear()),
+    engineCode: "",
+    mileage: "0",
+  });
   const [saving, setSaving] = useState(false);
   const [selectedVehicle, setSelectedVehicle] = useState<string | number | null>(null);
   const [scheduledAt, setScheduledAt] = useState(() => {
@@ -171,8 +194,38 @@ export default function App() {
   }, [loadResource]);
 
   useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
+    let active = true;
+    const restoreSession = async () => {
+      try {
+        const token = await SecureStore.getItemAsync("accessToken");
+        if (token) {
+          setAccessToken(token);
+          try {
+            const user = await getCurrentUser();
+            if (user.role === "CLIENT" && active) {
+              setCurrentUser(user);
+            } else {
+              setAccessToken(null);
+              await SecureStore.deleteItemAsync("accessToken");
+            }
+          } catch {
+            setAccessToken(null);
+            await SecureStore.deleteItemAsync("accessToken");
+          }
+        }
+      } catch {
+        if (active) {
+          Alert.alert("Secure storage unavailable", "Sign in again to continue.");
+        }
+      } finally {
+        if (active) setSessionReady(true);
+      }
+    };
+    void restoreSession();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const onLiveNotice = useCallback(
     (notice: unknown) => {
@@ -193,7 +246,29 @@ export default function App() {
     [loadAll],
   );
 
-  useEffect(() => connectToAppointmentUpdates(onLiveNotice), [onLiveNotice]);
+  useEffect(() => {
+    if (!currentUser) return;
+    void loadAll();
+    let disconnect: (() => void) | undefined;
+    let active = true;
+    const connect = async () => {
+      try {
+        const accessToken = await SecureStore.getItemAsync("accessToken");
+        if (active && accessToken) {
+          disconnect = connectToAppointmentUpdates(onLiveNotice, accessToken);
+        }
+      } catch {
+        if (active) {
+          Alert.alert("Live updates unavailable", "Secure session access failed. Sign in again to restore notifications.");
+        }
+      }
+    };
+    void connect();
+    return () => {
+      active = false;
+      disconnect?.();
+    };
+  }, [currentUser, loadAll, onLiveNotice]);
 
   const refresh = useCallback(async () => {
     setRefreshing(true);
@@ -210,7 +285,7 @@ export default function App() {
   const statuses = useMemo(
     () =>
       Array.from(
-        new Set(tabRecords.map((item) => String(item.status ?? "Scheduled")).filter(Boolean)),
+        new Set(tabRecords.map((item) => String(item.status ?? item.paymentStatus ?? "Scheduled")).filter(Boolean)),
       ),
     [tabRecords],
   );
@@ -219,19 +294,134 @@ export default function App() {
     return tabRecords.filter((item) => {
       const itemVehicleId =
         item.vehicleId ??
-        (typeof item.vehicle === "object" && item.vehicle ? identifier(item.vehicle) : undefined);
+        (typeof item.vehicle === "object" && item.vehicle
+          ? identifier(item.vehicle)
+          : tab === "invoices"
+            ? appointments.find((appointment) => String(appointment.id) === String(item.appointmentId))?.vehicleId
+            : undefined);
       const matchesVehicle =
         vehicleFilter === "all" || String(itemVehicleId ?? "") === vehicleFilter;
       const matchesStatus =
         statusFilter === "all" ||
-        String(item.status ?? "Scheduled").toLowerCase() === statusFilter.toLowerCase();
+        String(item.status ?? item.paymentStatus ?? "Scheduled").toLowerCase() === statusFilter.toLowerCase();
       return matchesVehicle && matchesStatus;
     });
-  }, [statusFilter, tabRecords, vehicleFilter]);
+  }, [appointments, statusFilter, tab, tabRecords, vehicleFilter]);
 
   const openNewAppointment = () => {
+    if (vehicles.length === 0) {
+      Alert.alert("Add your vehicle", "Register a vehicle before booking an appointment.", [
+        { text: "Add vehicle", onPress: openVehicleForm },
+        { text: "Cancel", style: "cancel" },
+      ]);
+      return;
+    }
     setSelectedVehicle(vehicles[0] ? identifier(vehicles[0]) ?? null : null);
     setFormOpen(true);
+  };
+
+  const openVehicleForm = () => {
+    setVinConsent(false);
+    setVinDecoding(false);
+    setVinDecodeError("");
+    setVinDecodeInfo("");
+    setVehicleFormOpen(true);
+  };
+
+  const decodeVehicleVin = async () => {
+    const vin = vehicleDraft.vin.trim().toUpperCase();
+    if (!vinConsent) {
+      setVinDecodeError("Confirm permission before sending this VIN to the external decoder.");
+      return;
+    }
+    if (!/^[A-HJ-NPR-Z0-9]{17}$/.test(vin)) {
+      setVinDecodeError("Enter a valid 17-character VIN. The letters I, O and Q are not used.");
+      return;
+    }
+
+    setVinDecoding(true);
+    setVinDecodeError("");
+    setVinDecodeInfo("");
+    try {
+      const result = await decodeVin(vin);
+      setVehicleDraft((draft) => ({
+        ...draft,
+        vin: result.vin || vin,
+        make: result.make || draft.make,
+        model: result.model || draft.model,
+        year: result.year ? String(result.year) : draft.year,
+        engineCode: result.engineCode || draft.engineCode,
+      }));
+      setVinDecodeInfo(result.note || "Review the decoded details; mileage must be entered manually.");
+    } catch (error) {
+      setVinDecodeError(getErrorMessage(error));
+    } finally {
+      setVinDecoding(false);
+    }
+  };
+
+  const submitVehicle = async () => {
+    const year = Number(vehicleDraft.year);
+    const mileage = Number(vehicleDraft.mileage);
+    if (!vehicleDraft.vin.trim() || !vehicleDraft.make.trim() || !vehicleDraft.model.trim()) {
+      Alert.alert("Missing vehicle details", "Enter the VIN, make, and model.");
+      return;
+    }
+    if (!Number.isInteger(year) || year < 1886 || !Number.isInteger(mileage) || mileage < 0) {
+      Alert.alert("Check vehicle details", "Enter a valid model year and non-negative whole-number mileage.");
+      return;
+    }
+    setVehicleSaving(true);
+    try {
+      const vehicle = await createVehicle<Vehicle>({
+        vin: vehicleDraft.vin.trim(),
+        make: vehicleDraft.make.trim(),
+        model: vehicleDraft.model.trim(),
+        year,
+        engineCode: vehicleDraft.engineCode.trim() || undefined,
+        mileage,
+      });
+      setVehicleFormOpen(false);
+      setVehicleDraft({
+        vin: "",
+        make: "",
+        model: "",
+        year: String(new Date().getFullYear()),
+        engineCode: "",
+        mileage: "0",
+      });
+      setVinConsent(false);
+      setVinDecodeError("");
+      setVinDecodeInfo("");
+      setVehicles((current) => [...current, vehicle]);
+      setVehicleFilter(String(identifier(vehicle) ?? "all"));
+      Alert.alert("Vehicle added", "Your vehicle is now linked to your account.");
+    } catch (error) {
+      Alert.alert("Could not add vehicle", getErrorMessage(error));
+    } finally {
+      setVehicleSaving(false);
+    }
+  };
+
+  const handleAuthenticated = async (response: AuthResponse) => {
+    try {
+      await SecureStore.setItemAsync("accessToken", response.accessToken);
+      setAccessToken(response.accessToken);
+      setCurrentUser(response.user);
+    } catch {
+      setAccessToken(null);
+      Alert.alert("Could not save your session", "Please check device storage and try signing in again.");
+    }
+  };
+
+  const signOut = async () => {
+    setCurrentUser(null);
+    setAccessToken(null);
+    try {
+      await SecureStore.deleteItemAsync("accessToken");
+    } catch {
+      Alert.alert("Could not clear saved session", "Remove the account from this device's secure storage before sharing it.");
+    }
   };
 
   const submitAppointment = async () => {
@@ -275,13 +465,13 @@ export default function App() {
     const kind = /estimate|quote/i.test(String(invoice.type ?? invoice.status ?? ""))
       ? "Estimate"
       : "Invoice";
-    const amount = invoice.total ?? invoice.amount;
+    const amount = invoice.totalAmount ?? invoice.total ?? invoice.amount;
     const details = [
       `${kind} ${invoiceId}`,
       amount !== undefined ? `Amount: ${invoice.currency ?? "$"}${amount}` : "",
-      invoice.createdAt ? `Date: ${formatDate(invoice.createdAt)}` : "",
+      invoice.issuedAt || invoice.createdAt ? `Date: ${formatDate(invoice.issuedAt ?? invoice.createdAt)}` : "",
     ].filter(Boolean);
-    const recipient = invoice.clientEmail ?? invoice.email ?? "";
+    const recipient = currentUser?.email ?? invoice.clientEmail ?? invoice.email ?? "";
     const url = `mailto:${encodeURIComponent(recipient)}?subject=${encodeURIComponent(
       `${kind} ${invoiceId} - Garage service`,
     )}&body=${encodeURIComponent(`Hello,\n\nPlease find the ${kind.toLowerCase()} details below:\n${details.join(
@@ -302,6 +492,21 @@ export default function App() {
     return found ? vehicleName(found) : "Vehicle";
   };
 
+  if (!sessionReady) {
+    return (
+      <SafeAreaView style={styles.safe}>
+        <View style={styles.loading}>
+          <ActivityIndicator size="large" color={COLORS.blue} />
+          <Text style={styles.loadingText}>Restoring your secure session…</Text>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  if (!currentUser) {
+    return <AuthScreen onAuthenticated={(response) => void handleAuthenticated(response)} />;
+  }
+
   return (
     <SafeAreaView style={styles.safe}>
       <ExpoStatusBar style="dark" />
@@ -310,9 +515,14 @@ export default function App() {
           <Text style={styles.eyebrow}>GARAGE COMPANION</Text>
           <Text style={styles.heading}>Your garage,{"\n"}in your pocket.</Text>
         </View>
-        <Pressable accessibilityLabel="Refresh" onPress={refresh} style={styles.refreshButton}>
-          <Text style={styles.refreshGlyph}>↻</Text>
-        </Pressable>
+        <View style={styles.topActions}>
+          <Pressable accessibilityLabel="Refresh" onPress={refresh} style={styles.refreshButton}>
+            <Text style={styles.refreshGlyph}>↻</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" onPress={() => void signOut()} style={styles.signOutButton}>
+            <Text style={styles.signOutText}>Sign out</Text>
+          </Pressable>
+        </View>
       </View>
 
       <View style={styles.tabBar}>
@@ -352,6 +562,33 @@ export default function App() {
               </Pressable>
             </View>
             <Text style={styles.heroIcon}>🚘</Text>
+          </View>
+        )}
+
+        <View style={styles.sectionHeading}>
+          <View>
+            <Text style={styles.sectionTitle}>My vehicles</Text>
+            <Text style={styles.sectionSubtitle}>Vehicles registered to your account.</Text>
+          </View>
+          <Pressable onPress={openVehicleForm} style={styles.addVehicleButton}>
+            <Text style={styles.addVehicleText}>＋ Add vehicle</Text>
+          </Pressable>
+        </View>
+        {vehicles.length ? (
+          <View style={styles.vehicleList}>
+            {vehicles.map((vehicle, index) => (
+              <View key={String(identifier(vehicle) ?? index)} style={styles.vehicleCard}>
+                <Text style={styles.vehicleCardTitle}>{vehicleName(vehicle)}</Text>
+                <Text style={styles.vehicleCardDetail}>
+                  {vehicle.year ?? "Year not set"}{vehicle.mileage != null ? ` · ${Number(vehicle.mileage).toLocaleString()} km` : ""}
+                </Text>
+                {vehicle.vin ? <Text style={styles.vehicleCardVin}>VIN · {vehicle.vin}</Text> : null}
+              </View>
+            ))}
+          </View>
+        ) : (
+          <View style={styles.noVehicles}>
+            <Text style={styles.formHint}>No vehicles yet. Add your car to create an appointment.</Text>
           </View>
         )}
 
@@ -435,17 +672,20 @@ export default function App() {
             {visibleRecords.map((item, index) => {
               const record = item as Appointment & Invoice;
               const id = record.id ?? record.appointmentId ?? record.invoiceId ?? `record-${index}`;
-              const status = String(record.status ?? (tab === "invoices" ? "Available" : "Scheduled"));
+              const status = String(record.status ?? record.paymentStatus ?? (tab === "invoices" ? "Available" : "Scheduled"));
+              const isInvoice = tab === "invoices";
               const vehicleId =
                 record.vehicleId ??
                 (typeof record.vehicle === "object" && record.vehicle
                   ? identifier(record.vehicle)
                   : undefined);
+              const invoiceAppointment = isInvoice
+                ? appointments.find((appointment) => String(appointment.id) === String(record.appointmentId))
+                : undefined;
               const displayVehicle =
                 typeof record.vehicle === "string" || typeof record.vehicle === "object"
                   ? vehicleName(record.vehicle as Vehicle | string)
-                  : vehicleLabel(String(vehicleId ?? ""));
-              const isInvoice = tab === "invoices";
+                  : vehicleLabel(String(vehicleId ?? invoiceAppointment?.vehicleId ?? ""));
               const symptomsText =
                 typeof record.clientSymptoms === "string" ? record.clientSymptoms : undefined;
               return (
@@ -462,7 +702,7 @@ export default function App() {
                       </Text>
                       <Text style={styles.recordSub}>
                         {isInvoice
-                          ? `${displayVehicle}${record.createdAt ? ` · ${formatDate(record.createdAt)}` : ""}`
+                          ? `${displayVehicle}${record.issuedAt || record.createdAt ? ` · ${formatDate(record.issuedAt ?? record.createdAt)}` : ""}`
                           : formatDate(record.scheduledAt)}
                       </Text>
                     </View>
@@ -479,8 +719,8 @@ export default function App() {
                   {isInvoice ? (
                     <View style={styles.documentBottom}>
                       <Text style={styles.amount}>
-                        {record.total ?? record.amount
-                          ? `${record.currency ?? "$"}${record.total ?? record.amount}`
+                        {record.totalAmount ?? record.total ?? record.amount
+                          ? `${record.currency ?? "$"}${record.totalAmount ?? record.total ?? record.amount}`
                           : "Service document"}
                       </Text>
                       <Pressable onPress={() => void emailDocument(record)} style={styles.emailButton}>
@@ -576,6 +816,73 @@ export default function App() {
           </KeyboardAvoidingView>
         </SafeAreaView>
       </Modal>
+      <Modal visible={vehicleFormOpen} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setVehicleFormOpen(false)}>
+        <SafeAreaView style={styles.modalSafe}>
+          <KeyboardAvoidingView style={styles.modalContainer} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+            <View style={styles.modalHeader}>
+              <View>
+                <Text style={styles.eyebrow}>YOUR GARAGE</Text>
+                <Text style={styles.modalTitle}>Add a vehicle</Text>
+              </View>
+              <Pressable onPress={() => setVehicleFormOpen(false)} style={styles.closeButton}>
+                <Text style={styles.closeText}>×</Text>
+              </Pressable>
+            </View>
+            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.formContent}>
+              <Text style={styles.inputLabel}>VIN</Text>
+              <TextInput
+                autoCapitalize="characters"
+                value={vehicleDraft.vin}
+                onChangeText={(vin) => {
+                  setVehicleDraft((draft) => ({ ...draft, vin }));
+                  setVinConsent(false);
+                  setVinDecodeError("");
+                  setVinDecodeInfo("");
+                }}
+                maxLength={17}
+                style={styles.textInput}
+              />
+              <Text style={styles.formHint}>
+                Optional lookup: the VIN is sent over HTTPS to NHTSA vPIC in the United States. This app does not store the lookup,
+                but NHTSA may log requests under its own policies. Results may be incomplete for European vehicles.
+              </Text>
+              <Pressable
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: vinConsent }}
+                onPress={() => setVinConsent((consented) => !consented)}
+                style={styles.consentRow}
+              >
+                <View style={[styles.consentBox, vinConsent && styles.consentBoxChecked]}>
+                  {vinConsent ? <Text style={styles.consentCheck}>✓</Text> : null}
+                </View>
+                <Text style={styles.consentText}>I agree to send this VIN to NHTSA vPIC for lookup.</Text>
+              </Pressable>
+              <Pressable
+                disabled={!vinConsent || vinDecoding}
+                onPress={() => void decodeVehicleVin()}
+                style={[styles.decodeButton, (!vinConsent || vinDecoding) && styles.buttonDisabled]}
+              >
+                {vinDecoding ? <ActivityIndicator color={COLORS.blue} /> : <Text style={styles.decodeButtonText}>Decode VIN</Text>}
+              </Pressable>
+              {vinDecodeError ? <Text accessibilityRole="alert" style={styles.decodeError}>{vinDecodeError}</Text> : null}
+              {vinDecodeInfo ? <Text style={styles.formHint}>{vinDecodeInfo}</Text> : null}
+              <Text style={styles.inputLabel}>MAKE</Text>
+              <TextInput value={vehicleDraft.make} onChangeText={(make) => setVehicleDraft((draft) => ({ ...draft, make }))} style={styles.textInput} />
+              <Text style={styles.inputLabel}>MODEL</Text>
+              <TextInput value={vehicleDraft.model} onChangeText={(model) => setVehicleDraft((draft) => ({ ...draft, model }))} style={styles.textInput} />
+              <Text style={styles.inputLabel}>MODEL YEAR</Text>
+              <TextInput keyboardType="number-pad" value={vehicleDraft.year} onChangeText={(year) => setVehicleDraft((draft) => ({ ...draft, year }))} style={styles.textInput} />
+              <Text style={styles.inputLabel}>ENGINE CODE <Text style={styles.optional}>(optional)</Text></Text>
+              <TextInput autoCapitalize="characters" value={vehicleDraft.engineCode} onChangeText={(engineCode) => setVehicleDraft((draft) => ({ ...draft, engineCode }))} style={styles.textInput} />
+              <Text style={styles.inputLabel}>MILEAGE (KM)</Text>
+              <TextInput keyboardType="number-pad" value={vehicleDraft.mileage} onChangeText={(mileage) => setVehicleDraft((draft) => ({ ...draft, mileage }))} style={styles.textInput} />
+              <Pressable disabled={vehicleSaving} onPress={() => void submitVehicle()} style={[styles.submitButton, vehicleSaving && styles.buttonDisabled]}>
+                {vehicleSaving ? <ActivityIndicator color={COLORS.white} /> : <Text style={styles.primaryButtonText}>Save vehicle</Text>}
+              </Pressable>
+            </ScrollView>
+          </KeyboardAvoidingView>
+        </SafeAreaView>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -583,10 +890,13 @@ export default function App() {
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: COLORS.background, paddingTop: Platform.OS === "android" ? StatusBar.currentHeight : 0 },
   top: { paddingHorizontal: 22, paddingTop: 16, paddingBottom: 17, flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between" },
+  topActions: { alignItems: "flex-end", gap: 7 },
   eyebrow: { color: COLORS.blue, fontSize: 10, fontWeight: "800", letterSpacing: 1.7, marginBottom: 9 },
   heading: { color: COLORS.ink, fontSize: 29, lineHeight: 34, letterSpacing: -0.8, fontWeight: "800" },
   refreshButton: { width: 42, height: 42, marginTop: 4, borderRadius: 15, backgroundColor: COLORS.white, justifyContent: "center", alignItems: "center", borderWidth: 1, borderColor: COLORS.border },
   refreshGlyph: { color: COLORS.blue, fontSize: 25, lineHeight: 29 },
+  signOutButton: { paddingHorizontal: 9, paddingVertical: 5 },
+  signOutText: { color: COLORS.muted, fontSize: 10, fontWeight: "700" },
   tabBar: { flexDirection: "row", marginHorizontal: 17, padding: 4, borderRadius: 14, backgroundColor: "#e9edf4", marginBottom: 16 },
   tab: { flex: 1, minHeight: 37, borderRadius: 11, alignItems: "center", justifyContent: "center", paddingHorizontal: 5 },
   tabActive: { backgroundColor: COLORS.white, shadowColor: "#25395c", shadowOpacity: 0.08, shadowRadius: 6, elevation: 2 },
@@ -605,6 +915,14 @@ const styles = StyleSheet.create({
   sectionTitle: { color: COLORS.ink, fontSize: 18, fontWeight: "800", letterSpacing: -0.3 },
   sectionSubtitle: { color: COLORS.muted, fontSize: 11, marginTop: 4 },
   countText: { color: COLORS.muted, fontSize: 11, fontWeight: "700" },
+  addVehicleButton: { backgroundColor: COLORS.paleBlue, borderRadius: 10, paddingHorizontal: 11, paddingVertical: 8 },
+  addVehicleText: { color: COLORS.blue, fontSize: 10, fontWeight: "800" },
+  vehicleList: { gap: 8, marginBottom: 12 },
+  vehicleCard: { backgroundColor: COLORS.white, borderWidth: 1, borderColor: COLORS.border, borderRadius: 13, padding: 12 },
+  vehicleCardTitle: { color: COLORS.ink, fontSize: 12, fontWeight: "800" },
+  vehicleCardDetail: { color: COLORS.muted, fontSize: 10, marginTop: 5 },
+  vehicleCardVin: { color: COLORS.blue, fontSize: 9, marginTop: 5 },
+  noVehicles: { borderWidth: 1, borderStyle: "dashed", borderColor: COLORS.border, borderRadius: 13, padding: 13, marginBottom: 12 },
   filterLabel: { color: "#8a96a8", fontSize: 9, fontWeight: "800", letterSpacing: 1.2, marginTop: 10, marginBottom: 7 },
   chipRow: { paddingRight: 4, gap: 7, paddingBottom: 2 },
   chip: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 20, backgroundColor: COLORS.white, borderWidth: 1, borderColor: COLORS.border, marginRight: 1 },
@@ -650,6 +968,14 @@ const styles = StyleSheet.create({
   optional: { color: COLORS.muted, fontWeight: "500", letterSpacing: 0 },
   vehicleChoices: { flexDirection: "row", flexWrap: "wrap", gap: 7 },
   textInput: { minHeight: 46, borderRadius: 12, backgroundColor: COLORS.white, borderWidth: 1, borderColor: COLORS.border, paddingHorizontal: 12, color: COLORS.ink, fontSize: 13 },
+  consentRow: { flexDirection: "row", alignItems: "center", marginTop: 10, paddingVertical: 5 },
+  consentBox: { width: 20, height: 20, borderRadius: 5, borderWidth: 1, borderColor: COLORS.muted, alignItems: "center", justifyContent: "center", marginRight: 9 },
+  consentBoxChecked: { backgroundColor: COLORS.blue, borderColor: COLORS.blue },
+  consentCheck: { color: COLORS.white, fontSize: 14, fontWeight: "800", lineHeight: 17 },
+  consentText: { flex: 1, color: COLORS.ink, fontSize: 11, lineHeight: 16 },
+  decodeButton: { alignSelf: "flex-start", minHeight: 40, justifyContent: "center", paddingHorizontal: 13, borderRadius: 10, backgroundColor: COLORS.paleBlue, marginTop: 6 },
+  decodeButtonText: { color: COLORS.blue, fontSize: 11, fontWeight: "800" },
+  decodeError: { color: COLORS.red, fontSize: 11, lineHeight: 16, marginTop: 7 },
   multiline: { minHeight: 100, paddingTop: 12 },
   formHint: { color: COLORS.muted, fontSize: 10, lineHeight: 15, marginTop: 6 },
   submitButton: { backgroundColor: COLORS.blue, minHeight: 48, borderRadius: 13, alignItems: "center", justifyContent: "center", marginTop: 23 },

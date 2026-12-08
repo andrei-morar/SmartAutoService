@@ -19,6 +19,8 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -70,20 +72,36 @@ public class AppointmentController {
     }
 
     @GetMapping
+    @PreAuthorize("hasAnyRole('ADMIN', 'MECHANIC')")
     public List<AppointmentView> list() {
         return appointments.findAll().stream().map(this::toView).toList();
     }
 
     @GetMapping("/{id}")
+    @PreAuthorize("hasAnyRole('ADMIN', 'MECHANIC')")
     public AppointmentView get(@PathVariable Long id) {
         return toView(findById(id));
     }
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public AppointmentView create(@Valid @RequestBody AppointmentPayload payload) {
+    public AppointmentView create(
+            @Valid @RequestBody AppointmentPayload payload,
+            Authentication authentication) {
         Appointment appointment = new Appointment();
-        apply(payload, appointment, true);
+        User actor = users.findByEmailIgnoreCase(authentication.getName())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Account no longer exists"));
+        if (actor.getRole() == UserRole.CLIENT) {
+            if (payload.mechanicId() != null || payload.bayId() != null || payload.status() != null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "Clients may only submit vehicle, schedule, symptoms, and OBD codes");
+            }
+            applyClientRequest(payload, appointment, actor);
+        } else if (actor.getRole() == UserRole.ADMIN || actor.getRole() == UserRole.MECHANIC) {
+            apply(payload, appointment, true);
+        } else {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "This account cannot create appointments");
+        }
         Appointment saved = appointments.save(appointment);
 
         DiagnosticReport report = new DiagnosticReport();
@@ -96,6 +114,7 @@ public class AppointmentController {
     }
 
     @PutMapping("/{id}")
+    @PreAuthorize("hasAnyRole('ADMIN', 'MECHANIC')")
     public AppointmentView update(@PathVariable Long id, @Valid @RequestBody AppointmentPayload payload) {
         Appointment appointment = findById(id);
         AppointmentStatus oldStatus = appointment.getStatus();
@@ -117,6 +136,7 @@ public class AppointmentController {
     }
 
     @DeleteMapping("/{id}")
+    @PreAuthorize("hasAnyRole('ADMIN', 'MECHANIC')")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(@PathVariable Long id) {
         DiagnosticReport report = reports.findByAppointment_Id(id).orElse(null);
@@ -148,6 +168,24 @@ public class AppointmentController {
                 .map(bay -> new SlotBay(bay.getId(), bay.getBayCode(), bay.getSpecialization()))
                 .toList();
         return new AvailableSlots(date, specialization, availableMechanics, availableBays);
+    }
+
+    @GetMapping("/mine")
+    @PreAuthorize("hasRole('CLIENT')")
+    public List<AppointmentView> listMine(Authentication authentication) {
+        User owner = users.findByEmailIgnoreCase(authentication.getName())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Account no longer exists"));
+        return appointments.findAllByVehicle_Owner_Id(owner.getId()).stream().map(this::toView).toList();
+    }
+
+    private void applyClientRequest(AppointmentPayload payload, Appointment appointment, User owner) {
+        Vehicle vehicle = vehicles.findById(payload.vehicleId())
+                .filter(candidate -> candidate.getOwner().getId().equals(owner.getId()))
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Vehicle not found"));
+        appointment.setVehicle(vehicle);
+        appointment.setScheduledAt(payload.scheduledAt());
+        appointment.setClientSymptoms(payload.clientSymptoms());
+        appointment.setStatus(AppointmentStatus.PENDING);
     }
 
     private Appointment findById(Long id) {

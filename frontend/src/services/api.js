@@ -6,6 +6,15 @@ const api = axios.create({
   headers: { 'Content-Type': 'application/json' },
 })
 
+export function setAccessToken(token) {
+  if (token) api.defaults.headers.common.Authorization = `Bearer ${token}`
+  else delete api.defaults.headers.common.Authorization
+}
+
+export function getAccessToken() {
+  return sessionStorage.getItem('accessToken') || ''
+}
+
 export function getErrorMessage(error) {
   const data = error?.response?.data
   if (typeof data === 'string' && data.trim()) return data
@@ -17,6 +26,10 @@ export function getErrorMessage(error) {
 }
 
 export const apiService = {
+  login: async (payload) => (await api.post('/auth/login', payload)).data,
+  me: async () => (await api.get('/auth/me')).data,
+  decodeVin: async (vin, consent) =>
+    (await api.post('/vehicles/decode-vin', { vin, consent }, { timeout: 10000 })).data,
   list: async (resource) => (await api.get(`/${resource}`)).data,
   create: async (resource, payload) => (await api.post(`/${resource}`, payload)).data,
   update: async (resource, id, payload) => (await api.put(`/${resource}/${id}`, payload)).data,

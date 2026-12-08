@@ -2,7 +2,8 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Client } from '@stomp/stompjs'
 import ResourceManager from './components/ResourceManager.vue'
-import { apiService, getErrorMessage } from './services/api'
+import LoginPanel from './components/LoginPanel.vue'
+import { apiService, getAccessToken, getErrorMessage, setAccessToken } from './services/api'
 
 const navigation = [
   { id: 'overview', label: 'Overview', icon: 'mdi-view-dashboard-outline' },
@@ -25,6 +26,8 @@ const loading = ref(false)
 const loadErrors = ref({})
 const toast = ref({ show: false, message: '', color: 'success' })
 const connected = ref(false)
+const sessionReady = ref(false)
+const currentUser = ref(null)
 let stompClient
 
 const labels = Object.fromEntries(navigation.map((item) => [item.id, item.label]))
@@ -500,9 +503,11 @@ function handleSocketMessage(message) {
 }
 
 function connectSocket() {
+  if (stompClient?.active) void stompClient.deactivate()
   const brokerURL = import.meta.env.VITE_WS_URL || 'ws://localhost:8080/ws-service'
   stompClient = new Client({
     brokerURL,
+    connectHeaders: { Authorization: `Bearer ${getAccessToken()}` },
     reconnectDelay: 5000,
     heartbeatIncoming: 10000,
     heartbeatOutgoing: 10000,
@@ -517,9 +522,48 @@ function connectSocket() {
   stompClient.activate()
 }
 
-onMounted(() => {
-  refreshAll()
+function handleAuthenticated(response) {
+  sessionStorage.setItem('accessToken', response.accessToken)
+  setAccessToken(response.accessToken)
+  currentUser.value = response.user
+  void refreshAll()
   connectSocket()
+}
+
+function signOut() {
+  if (stompClient?.active) void stompClient.deactivate()
+  sessionStorage.removeItem('accessToken')
+  setAccessToken(null)
+  currentUser.value = null
+  connected.value = false
+  vehicles.value = []
+  appointments.value = []
+  parts.value = []
+  bays.value = []
+  invoices.value = []
+  loadErrors.value = {}
+}
+
+onMounted(async () => {
+  const token = getAccessToken()
+  if (token) {
+    setAccessToken(token)
+    try {
+      const user = await apiService.me()
+      if (['ADMIN', 'MECHANIC'].includes(user.role)) {
+        currentUser.value = user
+      } else {
+        signOut()
+      }
+    } catch {
+      signOut()
+    }
+  }
+  sessionReady.value = true
+  if (currentUser.value) {
+    await refreshAll()
+    connectSocket()
+  }
 })
 onBeforeUnmount(() => {
   if (stompClient?.active) stompClient.deactivate()
@@ -528,7 +572,9 @@ onBeforeUnmount(() => {
 
 <template>
   <v-app>
-  <div class="app-shell">
+  <LoginPanel v-if="sessionReady && !currentUser" @authenticated="handleAuthenticated" />
+  <main v-else-if="!sessionReady" class="auth-loading"><v-progress-circular indeterminate color="accent" /></main>
+  <div v-else class="app-shell">
     <aside class="sidebar">
       <div class="brand">
         <div class="brand-mark"><v-icon icon="mdi-wrench-clock" size="21" /></div>
@@ -577,7 +623,8 @@ onBeforeUnmount(() => {
         <div class="topbar-actions">
           <span class="today-label">{{ new Date().toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) }}</span>
           <v-btn icon="mdi-refresh" size="small" variant="text" aria-label="Refresh data" :loading="loading" @click="refreshAll" />
-          <div class="avatar" aria-label="Workshop user">WS</div>
+          <span class="today-label">{{ currentUser?.fullName }}</span>
+          <v-btn icon="mdi-logout" size="small" variant="text" aria-label="Sign out" @click="signOut" />
         </div>
       </header>
 

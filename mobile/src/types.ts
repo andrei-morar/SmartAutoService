@@ -1,6 +1,9 @@
 export type Vehicle = {
   id?: string | number;
   vehicleId?: string | number;
+  vin?: string;
+  engineCode?: string;
+  mileage?: number;
   make?: string;
   brand?: string;
   model?: string;
@@ -30,11 +33,14 @@ export type Invoice = {
   vehicle?: Vehicle | string;
   appointmentId?: string | number;
   status?: string;
+  paymentStatus?: string;
   type?: string;
+  totalAmount?: number | string;
   total?: number | string;
   amount?: number | string;
   currency?: string;
   createdAt?: string;
+  issuedAt?: string;
   email?: string;
   clientEmail?: string;
   [key: string]: unknown;

@@ -13,9 +13,11 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.access.prepost.PreAuthorize;
 
 @RestController
 @RequestMapping("/api/diagnostics")
+@PreAuthorize("hasAnyRole('ADMIN', 'MECHANIC')")
 public class DiagnosticsController {
 
     private final DiagnosticsService diagnostics;

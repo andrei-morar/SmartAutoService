@@ -85,15 +85,31 @@ Compose creează baza `smart_auto_service` și păstrează datele într-un volum
 
 #### 2. Pornește backend-ul
 
-Din rădăcina proiectului, setează aceleași valori DB și pornește Spring Boot:
+Din rădăcina proiectului, setează valorile DB, datele inițiale ale administratorului și pornește Spring Boot:
 
 ```powershell
 $env:DB_USERNAME = 'smart_auto_service'
 $env:DB_PASSWORD = '<parola-locală-a-aplicației>'
+$env:APP_ADMIN_EMAIL = 'admin@example.com'
+$env:APP_ADMIN_PASSWORD = '<parolă-locală-de-minimum-12-caractere>'
+# Generează o singură dată; păstrează aceeași valoare la reporniri și doar local.
+$secretBytes = New-Object byte[] 48
+$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+$rng.GetBytes($secretBytes)
+$env:JWT_SECRET = [Convert]::ToBase64String($secretBytes)
+$rng.Dispose()
 mvn.cmd -f backend\pom.xml spring-boot:run
 ```
 
-API-ul este disponibil la `http://localhost:8080/api`. Hibernate creează/actualizează schema celor 9 tabele; nu este necesară modificarea manuală a bazei de date.
+La prima pornire, backend-ul creează administratorul dacă emailul nu există deja; nu resetează parola unui cont existent. Nu există credențiale implicite; păstrează emailul, parola și secretul JWT aceleași la reporniri și doar în mediul local. Folosește un alt email dacă valoarea de bootstrap există deja ca utilizator non-admin. API-ul este disponibil la `http://localhost:8080/api`. Hibernate creează/actualizează schema celor 9 tabele; nu este necesară modificarea manuală a bazei de date.
+
+#### Teste backend
+
+Rulează testele din rădăcina proiectului. Testul integrat folosește H2 în memorie și un răspuns Ollama mock-uit, fără să modifice baza MySQL locală:
+
+```powershell
+mvn.cmd -f backend\pom.xml test
+```
 
 ### Frontend setup: Vue 3 + Vuetify 3
 
@@ -105,7 +121,7 @@ npm.cmd install
 npm.cmd run dev
 ```
 
-Deschide URL-ul afișat de Vite (implicit `http://localhost:5173`). Pentru alt host backend, configurează `VITE_API_URL` cu adresa completă a API-ului, de exemplu `http://localhost:8080/api`.
+Deschide URL-ul afișat de Vite (implicit `http://localhost:5173`) și autentifică-te cu utilizatorul de service `ADMIN` sau `MECHANIC`. Pentru alt host backend, configurează `VITE_API_URL` cu adresa completă a API-ului, de exemplu `http://localhost:8080/api`.
 
 Pentru verificarea build-ului de producție:
 
@@ -139,7 +155,7 @@ npx.cmd expo start --clear
 
 Nu folosi `localhost` în URL-ul mobil: pe telefon, `localhost` indică telefonul, nu calculatorul. Scanează codul QR cu Expo Go și lasă active atât backend-ul, cât și Metro. Dacă telefonul nu ajunge la API, permite traficul local către portul `8080` în firewall și verifică să nu fie activă izolarea dispozitivelor Wi-Fi.
 
-Aplicația mobilă poate consulta și filtra programări/istoric după vehicul și status, crea o programare cu simptome și coduri OBD-II, primi notificări live și deschide aplicația de email pentru trimiterea detaliilor facturii.
+La prima folosire, creează un cont de client din aplicația mobilă sau autentifică-te cu unul existent. Din secțiunea **My vehicles**, introdu VIN-ul și, dacă dorești completarea automată, confirmă explicit trimiterea lui către serviciul extern NHTSA vPIC și apasă **Decode VIN**. Aplicația trimite VIN-ul prin HTTPS și nu stochează căutarea; NHTSA poate păstra jurnale de acces conform propriilor politici. Răspunsul poate fi incomplet pentru vehicule europene/importate. Verifică și corectează marca, modelul și anul; codul motorului și kilometrajul trebuie introduse/verificate manual. Poți continua și fără decodare. Vehiculul este asociat automat contului autentificat. Apoi poți crea o programare pentru mașina proprie, urmări statusul și istoricul, primi notificări live și deschide aplicația de email pentru trimiterea detaliilor facturii. Clientul nu poate accesa datele altor clienți.
 
 ### Project requirements și progres
 
@@ -148,36 +164,18 @@ Aplicația mobilă poate consulta și filtra programări/istoric după vehicul �
 | Bază de date relațională, minimum 8 tabele | **9 entități/tabele JPA** relaționate: users, vehicles, service_bays, appointments, dtc_catalog, diagnostic_reports, parts_inventory, work_order_parts, invoices. |
 | Minimum 12 endpoint-uri CRUD | CRUD complet (listare, detaliu, creare, editare, ștergere) pentru users, vehicles, appointments, parts_inventory, dtc_catalog și service_bays. |
 | Minimum 5 operații complexe și 2 custom queries | 6 operații: AI analyze, `/summary`/`/usage`, assign-part, finalize appointment, available-slots și top-faults. Interogări custom pentru sloturi disponibile și analytics/top faults/costuri. |
-| Server activ: WebSocket/notifications | STOMP la `/ws-service`, topic `/topic/appointments`; publică actualizări de status și notificări de diagnoză. |
+| Server activ: WebSocket/notifications | STOMP la `/ws-service`; `/topic/appointments` este rezervat personalului, iar clienții autentificați primesc notificări doar pe `/user/queue/notifications`. |
 | Frontend cu minimum 10 funcționalități și 3 complexe | Dashboard; CRUD vehicule, programări, piese și rampe; filtrare programări/facturi; AI diagnostic console; live service board; deviz și factură. Funcționalități complexe: diagnoză AI, board live și flux deviz/finalizare. |
-| Aplicație mobilă cu minimum 3 operații | Consultare și filtrare istoric/programări; creare programare cu simptome și coduri OBD-II; notificări live și deschidere email. |
+| Aplicație mobilă cu minimum 3 operații | Înregistrare/autentificare client și adăugare vehicul propriu; consultare și filtrare istoric/programări; creare programare cu simptome și coduri OBD-II; notificări live și email. |
+| Autentificare și acces pe roluri | JWT pentru clienți și personal; API-ul de utilizatori este doar pentru administratori; resursele clientului sunt filtrate după proprietar; STOMP verifică tokenul și destinația abonării. |
 | AI integrat | Ollama local `llama3.2:3b`; răspunsul se salvează în raportul de diagnoză și statusul programării se actualizează. |
 | Documentație explicită | [Diagrama bloc, use-case și secvența diagnozei AI](./docs/diagrams.md), în Mermaid. |
 | Utilizare fără alterare manuală a bazei | Înregistrările se creează prin API și interfață; schema este administrată de Hibernate în dezvoltare. |
 
-#### Crearea primului client și a unei mașini
-
-La inițializare, creează un client prin API:
-
-```powershell
-$client = Invoke-RestMethod -Method Post -Uri 'http://localhost:8080/api/users' `
-  -ContentType 'application/json' `
-  -Body (@{
-    fullName = 'Nume Client'
-    email = 'client@example.com'
-    password = '<parola-locală>'
-    phone = '07xxxxxxxx'
-    role = 'CLIENT'
-  } | ConvertTo-Json)
-$client.id
-```
-
-Parola este stocată ca hash BCrypt. În aplicația web deschide **Vehicles → Add vehicle**, introdu ID-ul returnat la **Client owner ID**, apoi completează VIN-ul, marca, modelul, anul și kilometrajul. VIN-ul trebuie să fie unic. Ulterior, clientul poate selecta vehiculul existent pentru o programare mobilă.
-
 ### Other notes
 
 - Proiectul este un monolit modular Spring Boot cu servicii locale; bonusul de microservicii/deploy nu este implementat.
-- Aplicația este un prototip de dezvoltare, nu o instalare pregătită pentru producție. Backend-ul nu are încă autentificare/autorizare; nu îl expune pe internet.
-- Mobilul nu are încă flux de înregistrare client sau adăugare vehicul din cont. În versiunea actuală, vehiculul este înregistrat de personal și apoi selectat la programare.
+- Aplicația este un prototip de dezvoltare, nu o instalare pregătită pentru producție. Schimbă `JWT_SECRET`, folosește HTTPS și protejează credențialele înainte de orice deploy public.
+- Conturile publice pot fi create doar cu rolul `CLIENT`. Conturile de personal se creează prin administrator; nu expune variabilele de bootstrap sau endpointurile administrative.
 - Build-ul web raportează un bundle JavaScript de peste 500 KB. Auditul mobile raportase 3 vulnerabilități moderate; nu s-a aplicat un downgrade forțat al Expo.
 - Pentru prezentare, demonstrați funcționalitățile, codul și diagramele digital; nu tipăriți materiale.

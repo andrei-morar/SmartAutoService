@@ -9,7 +9,9 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -26,6 +28,7 @@ import java.util.List;
 
 @RestController
 @RequestMapping("/api/users")
+@PreAuthorize("hasRole('ADMIN')")
 public class UserController {
 
     private final UserRepository users;
@@ -57,7 +60,7 @@ public class UserController {
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public UserView create(@Valid @RequestBody UserPayload payload) {
-        if (users.existsByEmail(payload.email())) {
+        if (users.existsByEmailIgnoreCase(payload.email().trim())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Email already exists");
         }
         User user = new User();
@@ -68,7 +71,7 @@ public class UserController {
     @PutMapping("/{id}")
     public UserView update(@PathVariable Long id, @Valid @RequestBody UserPayload payload) {
         User user = findById(id);
-        if (users.existsByEmailAndIdNot(payload.email(), id)) {
+        if (users.existsByEmailIgnoreCaseAndIdNot(payload.email().trim(), id)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Email already exists");
         }
         apply(payload, user);
@@ -94,18 +97,18 @@ public class UserController {
     }
 
     private void apply(UserPayload payload, User user) {
-        user.setFullName(payload.fullName());
-        user.setEmail(payload.email());
+        user.setFullName(payload.fullName().trim());
+        user.setEmail(payload.email().trim().toLowerCase(java.util.Locale.ROOT));
         user.setPasswordHash(passwordEncoder.encode(payload.password()));
         user.setPhone(payload.phone());
         user.setRole(payload.role());
     }
 
     public record UserPayload(
-            @NotBlank String fullName,
+            @NotBlank @Size(max = 150) String fullName,
             @NotBlank @Email String email,
-            @NotBlank String password,
-            String phone,
+            @NotBlank @Size(min = 10, max = 72) String password,
+            @Size(max = 30) String phone,
             @NotNull UserRole role) {
     }
 

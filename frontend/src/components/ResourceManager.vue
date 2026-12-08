@@ -20,6 +20,10 @@ const saving = ref(false)
 const error = ref('')
 const editing = ref(null)
 const form = ref({})
+const vinConsent = ref(false)
+const vinDecoding = ref(false)
+const vinDecodeError = ref('')
+const vinDecodeInfo = ref('')
 
 const filteredRows = computed(() => {
   const needle = search.value.trim().toLowerCase()
@@ -44,6 +48,10 @@ function display(value, column) {
 
 function openEditor(row = null) {
   editing.value = row
+  vinConsent.value = false
+  vinDecoding.value = false
+  vinDecodeError.value = ''
+  vinDecodeInfo.value = ''
   form.value = Object.fromEntries(props.fields.map((field) => {
     let value = row ? readPath(row, field.path || field.name) : field.default
     if (field.relation && row) value = row[field.relation]?.id ?? ''
@@ -53,6 +61,41 @@ function openEditor(row = null) {
   }))
   error.value = ''
   dialog.value = true
+}
+
+watch(() => form.value.vin, () => {
+  vinConsent.value = false
+  vinDecodeError.value = ''
+  vinDecodeInfo.value = ''
+})
+
+async function decodeVehicleVin() {
+  const vin = String(form.value.vin ?? '').trim().toUpperCase()
+  if (!vinConsent.value) {
+    vinDecodeError.value = 'Confirm permission before sending this VIN to the external decoder.'
+    return
+  }
+  if (!/^[A-HJ-NPR-Z0-9]{17}$/.test(vin)) {
+    vinDecodeError.value = 'Enter a valid 17-character VIN (letters I, O and Q are not used).'
+    return
+  }
+
+  vinDecoding.value = true
+  vinDecodeError.value = ''
+  vinDecodeInfo.value = ''
+  try {
+    const result = await apiService.decodeVin(vin, true)
+    form.value.vin = result.vin || vin
+    if (result.make) form.value.make = result.make
+    if (result.model) form.value.model = result.model
+    if (result.year) form.value.year = result.year
+    if (result.engineCode) form.value.engineCode = result.engineCode
+    vinDecodeInfo.value = result.note || 'Review the decoded details; mileage must be entered manually.'
+  } catch (reason) {
+    vinDecodeError.value = getErrorMessage(reason)
+  } finally {
+    vinDecoding.value = false
+  }
 }
 
 function payloadFromForm() {
@@ -195,6 +238,33 @@ watch(() => props.fields, () => {
               density="comfortable"
               :class="field.class"
             />
+            <div v-if="resource === 'vehicles' && fields.some((field) => field.name === 'vin')" class="form-wide">
+              <v-checkbox
+                v-model="vinConsent"
+                label="I confirm I have permission to send this VIN to NHTSA vPIC."
+                hide-details
+                density="compact"
+              />
+              <p class="muted text-caption mb-2">
+                The VIN is sent over HTTPS to NHTSA in the United States. This app does not store the lookup, but NHTSA may log requests under its own policies.
+                Results may be incomplete for European vehicles; mileage and engine code must be checked or entered manually.
+              </p>
+              <v-btn
+                variant="tonal"
+                color="primary"
+                :loading="vinDecoding"
+                :disabled="!vinConsent || saving"
+                @click="decodeVehicleVin"
+              >
+                Decode VIN
+              </v-btn>
+              <v-alert v-if="vinDecodeError" type="error" variant="tonal" density="compact" class="mt-3">
+                {{ vinDecodeError }}
+              </v-alert>
+              <v-alert v-if="vinDecodeInfo" type="info" variant="tonal" density="compact" class="mt-3">
+                {{ vinDecodeInfo }}
+              </v-alert>
+            </div>
           </div>
         </v-card-text>
         <v-card-actions class="dialog-actions">

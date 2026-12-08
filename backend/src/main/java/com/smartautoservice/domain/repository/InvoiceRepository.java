@@ -14,6 +14,8 @@ public interface InvoiceRepository extends JpaRepository<Invoice, Long> {
 
     boolean existsByAppointment_Id(Long appointmentId);
 
+    List<Invoice> findAllByAppointment_Vehicle_Owner_Id(Long ownerId);
+
     @Query(value = """
             select v.make as make, avg(i.total_amount) as averageRepairCost
             from invoices i
