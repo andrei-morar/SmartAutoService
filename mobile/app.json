@@ -1,0 +1,26 @@
+{
+  "expo": {
+    "name": "Garage Companion",
+    "slug": "garage-companion",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#f5f7fb"
+      }
+    },
+    "plugins": [
+      "expo-status-bar",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#f5f7fb"
+        }
+      ]
+    ]
+  }
+}
